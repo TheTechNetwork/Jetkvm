@@ -38,6 +38,8 @@ type Session struct {
 	peerConnection           *webrtc.PeerConnection
 	VideoTrack               *webrtc.TrackLocalStaticSample
 	videoSender              *videosend.Sender
+	videoPlayout             *playoutdelay.Factory
+	videoPlayoutMax10ms      uint8
 	AudioTrack               *webrtc.TrackLocalStaticSample
 	ControlChannel           *webrtc.DataChannel
 	RPCChannel               *webrtc.DataChannel
@@ -82,6 +84,8 @@ type Session struct {
 
 	earlyVideo     []earlyVideoFrame
 	earlyVideoSize int
+
+	videoFeedback videoFeedback
 }
 
 type videoClockSource int
@@ -102,6 +106,8 @@ func (s *Session) writeVideoFrame(source videoClockSource, frame []byte, pts tim
 	step := s.videoClock.Advance(pts)
 	if source != s.videoSource {
 		s.videoSource = source
+		// Only service video answers an overrun with a keyframe.
+		s.videoSender.LimitResends(source == videoClockService)
 		if source == videoClockHardware {
 			hardwareKeyframes.request()
 		}
@@ -281,6 +287,8 @@ type SessionConfig struct {
 	ws            *websocket.Conn
 	Logger        *zerolog.Logger
 	MDNSMode      string
+	// VideoPlayoutMaxMs is the maximum playout delay the browser asks for.
+	VideoPlayoutMaxMs uint8
 }
 
 // negotiateAudioCodec returns the audio MIME type to use, or "" if the browser
@@ -316,7 +324,7 @@ func (s *Session) attachAudioTrack(offerSDP string) error {
 	}
 	s.AudioTrack = track
 	webrtcLogger.Info().Str("codec", audioMime).Msg("audio track added")
-	go drainRTCP(sender)
+	go drainRTCP(sender, nil)
 	return nil
 }
 
@@ -347,9 +355,10 @@ func preferDecodableAudioCodecs(pc *webrtc.PeerConnection) {
 	}
 }
 
-// drainRTCP reads and discards RTCP packets from a sender. Required for NACK
-// handling on outgoing tracks; the sender stops on connection close.
-func drainRTCP(sender *webrtc.RTPSender) {
+// drainRTCP reads the RTCP packets of a sender: keyframe requests, and the
+// receiver's view of the route for feedback. Required for NACK handling on
+// outgoing tracks; the sender stops on connection close.
+func drainRTCP(sender *webrtc.RTPSender, feedback *videoFeedback) {
 	buf := make([]byte, 1500)
 	for {
 		n, _, err := sender.Read(buf)
@@ -361,6 +370,10 @@ func drainRTCP(sender *webrtc.RTPSender) {
 				switch packet.(type) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 					requestVideoKeyframe()
+				default:
+					if feedback != nil {
+						feedback.handle(packet)
+					}
 				}
 			}
 		}
@@ -424,7 +437,10 @@ func (s *Session) ExchangeOffer(offerStr string) (string, error) {
 			return "", err
 		}
 
-		go drainRTCP(rtpSender)
+		if encodings := rtpSender.GetParameters().Encodings; len(encodings) > 0 {
+			s.videoFeedback.ssrc = uint32(encodings[0].SSRC)
+		}
+		go drainRTCP(rtpSender, &s.videoFeedback)
 	}
 
 	if err := s.attachAudioTrack(offer.SDP); err != nil {
@@ -770,8 +786,9 @@ func newSession(config SessionConfig) (*Session, error) {
 		return nil, err
 	}
 	// Negotiate the playout-delay RTP header extension on both audio and
-	// video. The interceptor below stamps min=max=0 on every outgoing
-	// packet so Chrome's receive-side jitter buffer can't ratchet upward.
+	// video. The interceptor below stamps min=max=0, or the low
+	// maximum that the browser asked for, on every outgoing packet so
+	// Chrome's receive-side jitter buffer can't ratchet upward.
 	// Audio is registered too because Chrome's AV-sync layer pulls video
 	// up to whatever the audio jitter buffer is — pinning video alone
 	// isn't enough when the USB UAC1 capture path has any inherent
@@ -785,13 +802,21 @@ func newSession(config SessionConfig) (*Session, error) {
 			return nil, err
 		}
 	}
+	if err := mediaEngine.RegisterHeaderExtension(
+		webrtc.RTPHeaderExtensionCapability{URI: videosend.AbsSendTimeURI},
+		webrtc.RTPCodecTypeVideo,
+	); err != nil {
+		scopedLogger.Warn().Err(err).Msg("Failed to register abs-send-time header extension")
+		return nil, err
+	}
 	interceptorRegistry := &interceptor.Registry{}
 	if err := webrtc.RegisterDefaultInterceptors(mediaEngine, interceptorRegistry); err != nil {
 		scopedLogger.Warn().Err(err).Msg("Failed to register default interceptors")
 		return nil, err
 	}
-	interceptorRegistry.Add(playoutdelay.NewFactory())
-	videoSender, err := videosend.New()
+	playout := playoutdelay.New(config.VideoPlayoutMaxMs / 10)
+	interceptorRegistry.Add(playout)
+	videoSender, err := videosend.New(playout)
 	if err != nil {
 		scopedLogger.Warn().Err(err).Msg("Failed to create the video sender")
 		return nil, err
@@ -824,10 +849,12 @@ func newSession(config SessionConfig) (*Session, error) {
 	videoSender.Watch(peerConnection)
 
 	session := &Session{
-		peerConnection: peerConnection,
-		videoSender:    videoSender,
-		done:           make(chan struct{}),
-		rpcQueue:       make(chan webrtc.DataChannelMessage, 256),
+		peerConnection:      peerConnection,
+		videoSender:         videoSender,
+		videoPlayout:        playout,
+		videoPlayoutMax10ms: config.VideoPlayoutMaxMs / 10,
+		done:                make(chan struct{}),
+		rpcQueue:            make(chan webrtc.DataChannelMessage, 256),
 	}
 	if !config.IsCloud {
 		session.local = true

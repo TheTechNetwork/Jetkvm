@@ -1,6 +1,7 @@
 package kvm
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,8 @@ const (
 	// cancels the start.
 	hardwareCaptureRestartDelay = 2 * time.Second
 	captureHold                 = time.Second
+	videoSchedulePeriodMinUS    = 8000
+	videoSchedulePeriodMaxUS    = 50000
 )
 
 type guestFrame struct {
@@ -43,10 +46,13 @@ type guestVideo struct {
 	s *osServicesService
 
 	// owned: service video owns the display, from DisplayPresent until
-	// DisplayRestore completed. presented: its EDID is on the target.
+	// DisplayRestore completed. presented: its EDID is on the target. edid is
+	// the EDID of the newest DisplayPresent, a pointer of its own for each
+	// one, or nil after a DisplayRestore. displayMu guards their changes.
+	displayMu sync.Mutex
 	owned     atomic.Bool
 	presented atomic.Bool
-	edid      atomic.Value // string
+	edid      atomic.Pointer[string]
 
 	// Display changes run in order on one goroutine, outside the session
 	// lock. restartGeneration, of that goroutine, cancels a pending start
@@ -71,7 +77,6 @@ type guestVideo struct {
 
 func (v *guestVideo) init(s *osServicesService) {
 	v.s = s
-	v.edid.Store("")
 	v.ops = make(chan func(), 32)
 	v.frames = make(chan guestFrame, guestFrameQueue)
 	v.pool.New = func() any {
@@ -91,6 +96,12 @@ func (v *guestVideo) init(s *osServicesService) {
 func (v *guestVideo) tick(session *osservices.Session) {
 	session.DisplayStatus(v.presented.Load(), v.owned.Load())
 	session.DisplayHeld(false)
+	// Lost packets that are not sent again leave the picture broken until a
+	// keyframe, and the browser asks for one late.
+	if browser := currentSession; browser != nil && browser.VideoTrack != nil && browser.videoSender.Overrun() {
+		browser.videoFeedback.overrun.Store(true)
+		v.wantKeyframe()
+	}
 }
 
 func (v *guestVideo) wantKeyframe() {
@@ -108,20 +119,23 @@ func (v *guestVideo) wantKeyframe() {
 
 // --- VideoPlatform (called with the session lock held) ---------------------------
 
-func (s *osServicesService) DisplayPresent(width, height, serial uint32) bool {
+func (s *osServicesService) DisplayPresent(width, height, serial uint32, fast bool) bool {
 	if !edid.Supported(int(width), int(height)) {
 		return false
 	}
-	data, err := edid.Build(int(width), int(height), serial)
+	data, err := edid.Build(int(width), int(height), serial, fast)
 	if err != nil {
 		return false
 	}
 	v := &s.video
+	hex := edid.Hex(data)
+	want := &hex
+	v.displayMu.Lock()
 	v.presented.Store(false)
 	v.owned.Store(true)
-	go vncScreenChanged()
-	want := edid.Hex(data)
 	v.edid.Store(want)
+	v.displayMu.Unlock()
+	go vncScreenChanged()
 	v.ops <- func() {
 		// A restore or another display came after this one: that
 		// operation changes the display.
@@ -135,11 +149,9 @@ func (s *osServicesService) DisplayPresent(width, height, serial uint32) bool {
 		stopNativeVideo()
 		if err := changeHostDisplay("os_services_present"); err != nil {
 			osServicesLogger.Warn().Err(err).Msg("cannot present the KVM display")
-			// An operation that came during the change has the display.
-			if !v.edid.CompareAndSwap(want, "") {
+			if !v.displayChanged(want, false) {
 				return
 			}
-			v.owned.Store(false)
 			go vncScreenChanged()
 			// The failed change can leave the target without a display.
 			if err := reapplyHostDisplayAdvertisement("os_services_present_failed"); err != nil {
@@ -147,33 +159,47 @@ func (s *osServicesService) DisplayPresent(width, height, serial uint32) bool {
 			}
 			return
 		}
-		if v.edid.Load() != want {
-			return
+		if v.displayChanged(want, true) {
+			osServicesLogger.Info().Uint32("width", width).Uint32("height", height).Bool("fast", fast).Msg("KVM display presented for service video")
 		}
-		osServicesLogger.Info().Uint32("width", width).Uint32("height", height).Msg("KVM display presented for service video")
-		v.presented.Store(true)
+	}
+	return true
+}
+
+// displayChanged ends the display change for the EDID want, which leaves the
+// KVM display on the target or not. It returns false, and changes nothing, when
+// a request that came during the change has the display.
+func (v *guestVideo) displayChanged(want *string, presented bool) bool {
+	v.displayMu.Lock()
+	defer v.displayMu.Unlock()
+	if v.edid.Load() != want {
+		return false
+	}
+	v.presented.Store(presented)
+	if !presented {
+		v.owned.Store(false)
+		v.edid.Store(nil)
 	}
 	return true
 }
 
 func (s *osServicesService) DisplayRestore() {
 	v := &s.video
-	v.edid.Store("")
+	v.displayMu.Lock()
+	v.edid.Store(nil)
+	v.displayMu.Unlock()
 	v.ops <- func() {
 		// A display was presented after this restore: that operation
 		// changes the display, and the display stays owned.
-		if v.edid.Load() != "" {
+		if v.edid.Load() != nil {
 			return
 		}
 		if err := changeHostDisplay("os_services_restore"); err != nil {
 			osServicesLogger.Warn().Err(err).Msg("cannot restore the hardware capture's EDID")
 		}
-		// A present that came during the change has the display.
-		if v.edid.Load() != "" {
+		if !v.displayChanged(nil, false) {
 			return
 		}
-		v.presented.Store(false)
-		v.owned.Store(false)
 		go vncScreenChanged()
 		osServicesLogger.Info().Msg("hardware capture restored")
 		v.restartGeneration++
@@ -295,6 +321,68 @@ func (s *osServicesService) KeyframeDone(generation uint32, delivered bool) {
 	}
 }
 
+// VideoNetwork reports the route to the browser. Without a browser the stream
+// keeps its static targets.
+func (s *osServicesService) VideoNetwork(ceilingKbps uint32) osservices.VideoNetwork {
+	session := currentSession
+	if session == nil || session.VideoTrack == nil {
+		return osservices.VideoNetwork{}
+	}
+	return session.videoFeedback.step(ceilingKbps * 1000)
+}
+
+// rpcSetVideoSchedule: the browser steers when the sender captures, so that the
+// pictures arrive right after a refresh of its screen. A browser that another
+// one replaced steers no more.
+func rpcSetVideoSchedule(browser *Session, periodUS uint32, shiftUS int32) error {
+	s, err := requireOSServices()
+	if err != nil {
+		return err
+	}
+	if periodUS != 0 && (periodUS < videoSchedulePeriodMinUS || periodUS > videoSchedulePeriodMaxUS) ||
+		int64(shiftUS) > int64(periodUS) || int64(shiftUS) < -int64(periodUS) {
+		return errors.New("invalid video schedule")
+	}
+	return browser.input(func() error {
+		s.do(func(session *osservices.Session) { session.VideoSchedule(periodUS, shiftUS) })
+		return nil
+	})
+}
+
+// osServicesBrowserSwitched: next is the current session from now on, or nil
+// after the last one, and the session of before accepts no input. Called with
+// sessionSwitchMu held.
+func osServicesBrowserSwitched(next *Session) {
+	if osServices == nil {
+		return
+	}
+	osServices.do(func(session *osservices.Session) {
+		session.VideoSchedule(0, 0)
+		next.setPlayoutDelay(session)
+	})
+}
+
+// setPlayoutDelay gives the video no delay when it follows the schedule of the
+// browser, else the delay that the browser asked for.
+func (s *Session) setPlayoutDelay(session *osservices.Session) {
+	if s == nil || s.videoPlayout == nil {
+		return
+	}
+	delay := s.videoPlayoutMax10ms
+	if osServicesSchedulesVideo(session) {
+		delay = 0
+	}
+	s.videoPlayout.SetVideoMax(delay)
+}
+
+// osServicesSchedulesVideo: the browser gets service video that follows its
+// schedule, now or once the sender's video starts.
+func osServicesSchedulesVideo(session *osservices.Session) bool {
+	st := session.State()
+	return session.Settings().VideoEnabled && session.Source() != osservices.SourcePhysical &&
+		st.VideoRegistered && st.VideoCodecFlags&osservices.VideoFlagSchedule != 0
+}
+
 // writer writes the access units to the browser's video track. Until a
 // keyframe arrives, delta frames do not go to the browser.
 func (v *guestVideo) writer() {
@@ -333,6 +421,7 @@ func (v *guestVideo) writer() {
 			if err != nil {
 				osServicesLogger.Debug().Err(err).Msg("cannot write service video")
 			} else if sent {
+				session.videoFeedback.sentBytes.Add(uint64(len(data)))
 				timinglog.Frame(timestamp, f.received)
 			}
 		}
