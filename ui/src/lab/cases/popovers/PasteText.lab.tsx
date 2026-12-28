@@ -13,7 +13,7 @@ const typeText = (root: HTMLElement, text: string) => {
 export default function PasteTextLab() {
   return (
     <Flow>
-      <Case title="Empty" play={() => useSettingsStore.setState({ debugMode: false })}>
+      <Case title="Empty" play={() => void useSettingsStore.setState({ debugMode: false })}>
         <PasteModal />
       </Case>
 
@@ -73,7 +73,7 @@ export default function PasteTextLab() {
 
       <Case
         title="Delay between keys (debug mode)"
-        play={() => useSettingsStore.setState({ debugMode: true })}
+        play={() => void useSettingsStore.setState({ debugMode: true })}
       >
         <PasteModal />
       </Case>

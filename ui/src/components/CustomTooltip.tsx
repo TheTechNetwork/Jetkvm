@@ -1,7 +1,7 @@
 import { Panel } from "@components/Card";
 
 export interface CustomTooltipProps {
-  payload: { payload: { at: number; value: number | null }; unit: string }[];
+  payload: readonly { payload: { at: number; value: number | null }; unit: string }[];
 }
 
 export default function CustomTooltip({ payload }: CustomTooltipProps) {

@@ -5,8 +5,8 @@ import (
 	"net/netip"
 	"sync/atomic"
 
-	"github.com/pion/transport/v3"
-	"github.com/pion/transport/v3/stdnet"
+	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 )
 
 type route struct {

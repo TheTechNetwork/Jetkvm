@@ -305,7 +305,7 @@ function Snippet({ label, text, tabs }: ConnectField & { tabs?: React.ReactNode 
               "p-3 font-mono text-xs leading-relaxed text-ink",
               !tabs && "pr-24",
               label
-                ? "overflow-x-auto whitespace-nowrap [scrollbar-width:none]"
+                ? "[scrollbar-width:none] overflow-x-auto whitespace-nowrap"
                 : "wrap-anywhere whitespace-pre-wrap",
             )}
           >
@@ -471,7 +471,7 @@ function ConnectFlow({
 
   const labels = addressLabels(addresses);
   const addressTabs = (
-    <div className="flex min-w-0 gap-x-1 overflow-x-auto select-none [scrollbar-width:none]">
+    <div className="flex min-w-0 [scrollbar-width:none] gap-x-1 overflow-x-auto select-none">
       {addresses.map((option, index) => (
         <button
           key={option.url}

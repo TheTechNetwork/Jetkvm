@@ -2,7 +2,7 @@ import { CursorIcon } from "@phosphor-icons/react/Cursor";
 import { KeyboardIcon } from "@phosphor-icons/react/Keyboard";
 import { SpeakerXIcon } from "@phosphor-icons/react/SpeakerX";
 import { WarningIcon } from "@phosphor-icons/react/Warning";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence } from "motion/react";
 import {
   type ComponentType,
   type ReactNode,

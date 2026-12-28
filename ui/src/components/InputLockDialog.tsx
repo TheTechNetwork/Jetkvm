@@ -2,7 +2,7 @@ import { ArrowRightIcon } from "@phosphor-icons/react/ArrowRight";
 import { CursorIcon } from "@phosphor-icons/react/Cursor";
 import { KeyboardIcon } from "@phosphor-icons/react/Keyboard";
 import { LockSimpleIcon } from "@phosphor-icons/react/LockSimple";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useId, useRef } from "react";
 
 import { cx } from "@/cva.config";

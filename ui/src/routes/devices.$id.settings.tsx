@@ -243,7 +243,7 @@ export default function SettingsRoute() {
 
         <div
           ref={contentRef}
-          className="flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]"
+          className="flex-1 [scrollbar-gutter:stable_both-edges] overflow-y-auto"
         >
           <div className="space-y-5 px-4 py-6 md:px-8 md:pt-11 md:pb-8">
             {isFailsafeMode && failsafeReason && <FailsafeModeBanner reason={failsafeReason} />}
