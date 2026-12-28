@@ -1,5 +1,5 @@
 import { CommandIcon } from "@solar-icons/react/linear/command";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { useEffect, useRef } from "react";
 
 import { cx } from "@/cva.config";
@@ -42,7 +42,7 @@ export function MacroStrip({
         ref={scroll}
         className={cx(
           "flex min-w-0 flex-1 items-center",
-          wrap ? "flex-wrap" : "overflow-x-auto [scrollbar-width:none]",
+          wrap ? "flex-wrap" : "[scrollbar-width:none] overflow-x-auto",
         )}
         onWheel={
           wrap

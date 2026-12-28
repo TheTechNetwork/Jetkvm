@@ -289,7 +289,7 @@ export function KeyBar({
     <div className={cx("flex", className)}>
       {leading}
       <div className="relative flex min-w-0 flex-1">
-        <div ref={scroll} className="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]">
+        <div ref={scroll} className="flex min-w-0 flex-1 [scrollbar-width:none] overflow-x-auto">
           {children}
         </div>
         <ScrollFade target={scroll} className="from-column" />

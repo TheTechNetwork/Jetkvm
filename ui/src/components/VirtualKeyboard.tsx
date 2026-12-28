@@ -4,7 +4,7 @@ import { XIcon } from "@phosphor-icons/react/X";
 import { KeyboardIcon } from "@solar-icons/react/linear/keyboard";
 import { VolumeCrossIcon } from "@solar-icons/react/linear/volume-cross";
 import { VolumeLoudIcon } from "@solar-icons/react/linear/volume-loud";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import { type CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { cx } from "@/cva.config";

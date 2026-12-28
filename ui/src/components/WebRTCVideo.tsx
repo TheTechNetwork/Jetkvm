@@ -1,5 +1,5 @@
 import { KeyboardOffIcon } from "@solar-icons/react/linear/keyboard-off";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion } from "motion/react";
 import {
   type ReactNode,
   useCallback,

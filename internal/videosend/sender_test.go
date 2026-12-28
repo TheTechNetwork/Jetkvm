@@ -212,7 +212,7 @@ func TestPeerReceivesTheFramesAcrossASequenceRollover(t *testing.T) {
 		depacketizer rtp.Depacketizer
 	}{
 		{webrtc.MimeTypeH264, [][]byte{{0x67}, {0x68}}, []byte{0x65}, &codecs.H264Packet{}},
-		{webrtc.MimeTypeH265, [][]byte{{0x40, 0x01}, {0x42, 0x01}, {0x44, 0x01}}, []byte{0x26, 0x01}, &codecs.H265Packet{}},
+		{webrtc.MimeTypeH265, [][]byte{{0x40, 0x01}, {0x42, 0x01}, {0x44, 0x01}}, []byte{0x26, 0x01}, &codecs.H265Depacketizer{}},
 	} {
 		t.Run(test.mimeType, func(t *testing.T) {
 			c := connect(t, test.mimeType, webrtc.Configuration{})
